@@ -1,17 +1,30 @@
 """FinAlly Market Data Simulator Demo.
 
-Run with:  uv run market_data_demo.py
+Run with:
+    uv run market_data_demo.py [--duration 60] [--seed 42]
+                               [--tickers AAPL,PYPL] [--event-prob 0.001]
 
 Displays a live-updating terminal dashboard of simulated stock prices
 using the GBM simulator and Rich library.
+
+Notes:
+  * "Chg %" is tick-over-tick; "Day %" is measured against the session
+    reference price (the first price seen), as PLAN.md specifies for the app.
+  * --seed seeds the global RNGs as a stand-in for the planned SIM_SEED support.
+  * --event-prob raises the shock-event rate to make the otherwise sluggish
+    simulator more visible.
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
+import random
+import re
 import time
 from collections import deque
 
+import numpy as np
 from rich.console import Console
 from rich.layout import Layout
 from rich.live import Live
@@ -20,16 +33,33 @@ from rich.table import Table
 from rich.text import Text
 
 from app.market.cache import PriceCache
-from app.market.seed_prices import SEED_PRICES
 from app.market.simulator import SimulatorDataSource
 
 # Sparkline characters, low to high
 SPARK_CHARS = "▁▂▃▄▅▆▇█"
 
-# Ordered ticker list matching the default watchlist
+# Default tickers matching the default watchlist
 TICKERS = ["AAPL", "GOOGL", "MSFT", "AMZN", "TSLA", "NVDA", "META", "JPM", "V", "NFLX"]
 
-DURATION = 60  # seconds
+DURATION = 60  # seconds (overridable with --duration)
+TICKER_RE = re.compile(r"^[A-Z][A-Z.]{0,4}$")  # PLAN.md ticker rule
+MAX_TICKERS = 50
+
+
+def parse_tickers(raw: str) -> list[str]:
+    """Normalize (trim, uppercase), validate and de-duplicate a comma-separated list."""
+    tickers: list[str] = []
+    for part in raw.split(","):
+        t = part.strip().upper()
+        if not t:
+            continue
+        if not TICKER_RE.match(t):
+            raise argparse.ArgumentTypeError(f"invalid ticker: {part!r}")
+        if t not in tickers:
+            tickers.append(t)
+    if not tickers or len(tickers) > MAX_TICKERS:
+        raise argparse.ArgumentTypeError(f"need 1-{MAX_TICKERS} tickers")
+    return tickers
 
 
 def sparkline(values: list[float]) -> str:
@@ -53,8 +83,9 @@ def format_price(price: float) -> str:
 
 def build_table(
     cache: PriceCache,
+    tickers: list[str],
     history: dict[str, deque],
-    elapsed: float,
+    references: dict[str, float],
 ) -> Table:
     """Build the price table."""
     table = Table(
@@ -69,35 +100,42 @@ def build_table(
     table.add_column("Price", justify="right", width=10)
     table.add_column("Change", justify="right", width=9)
     table.add_column("Chg %", justify="right", width=8)
+    table.add_column("Day %", justify="right", width=8)
     table.add_column("", width=3)  # arrow
     table.add_column("Sparkline", width=42, no_wrap=True)
 
-    for ticker in TICKERS:
+    for ticker in tickers:
         update = cache.get(ticker)
         if update is None:
-            table.add_row(ticker, "---", "---", "---", "", "")
+            table.add_row(ticker, "---", "---", "---", "---", "", "")
             continue
 
         # Direction styling
         if update.direction == "up":
             color = "green"
-            arrow = "[bold green]\u25b2[/]"
+            arrow = "[bold green]▲[/]"
         elif update.direction == "down":
             color = "red"
-            arrow = "[bold red]\u25bc[/]"
+            arrow = "[bold red]▼[/]"
         else:
             color = "bright_black"
-            arrow = "[bright_black]\u2500[/]"
+            arrow = "[bright_black]─[/]"
 
         price_str = f"[{color}]${format_price(update.price)}[/]"
         change_str = f"[{color}]{update.change:+.2f}[/]"
         pct_str = f"[{color}]{update.change_percent:+.2f}%[/]"
 
+        # Change vs the session reference price (what the app calls daily change %)
+        ref = references.get(ticker) or update.price
+        day_pct = (update.price - ref) / ref * 100
+        day_color = "green" if day_pct > 0 else "red" if day_pct < 0 else "bright_black"
+        day_str = f"[{day_color}]{day_pct:+.2f}%[/]"
+
         # Sparkline from history
         vals = list(history.get(ticker, []))
         spark_str = f"[bright_cyan]{sparkline(vals)}[/]" if len(vals) > 1 else ""
 
-        table.add_row(ticker, price_str, change_str, pct_str, arrow, spark_str)
+        table.add_row(ticker, price_str, change_str, pct_str, day_str, arrow, spark_str)
 
     return table
 
@@ -106,7 +144,8 @@ def build_event_log(events: deque) -> Panel:
     """Build the event log panel."""
     text = Text()
     for evt in events:
-        text.append(evt)
+        # Events carry Rich markup, so it must be parsed rather than appended literally.
+        text.append_text(Text.from_markup(evt))
         text.append("\n")
     if not events:
         text.append("Watching for notable moves (>1% change)...", style="bright_black italic")
@@ -120,13 +159,16 @@ def build_event_log(events: deque) -> Panel:
 
 def build_dashboard(
     cache: PriceCache,
+    tickers: list[str],
     history: dict[str, deque],
+    references: dict[str, float],
     events: deque,
     start_time: float,
+    duration: float,
 ) -> Layout:
     """Build the full dashboard layout."""
     elapsed = time.time() - start_time
-    remaining = max(0, DURATION - elapsed)
+    remaining = max(0, duration - elapsed)
 
     layout = Layout()
     layout.split_column(
@@ -153,7 +195,7 @@ def build_dashboard(
     # Body: price table
     layout["body"].update(
         Panel(
-            build_table(cache, history, elapsed),
+            build_table(cache, tickers, history, references),
             title="[bold bright_white]Live Prices[/]",
             border_style="bright_black",
         )
@@ -165,8 +207,8 @@ def build_dashboard(
     return layout
 
 
-def print_summary(cache: PriceCache) -> None:
-    """Print final summary comparing to seed prices."""
+def print_summary(cache: PriceCache, tickers: list[str], references: dict[str, float]) -> None:
+    """Print final summary comparing to the session reference prices."""
     console = Console()
     console.print()
     console.print("[bold bright_yellow]  FinAlly[/] [bold]Session Summary[/]")
@@ -174,17 +216,17 @@ def print_summary(cache: PriceCache) -> None:
 
     table = Table(border_style="bright_black", header_style="bold bright_white", expand=False)
     table.add_column("Ticker", style="bold bright_white", width=8)
-    table.add_column("Seed Price", justify="right", width=12)
+    table.add_column("Ref Price", justify="right", width=12)
     table.add_column("Final Price", justify="right", width=12)
     table.add_column("Session Change", justify="right", width=14)
 
-    for ticker in TICKERS:
-        seed = SEED_PRICES.get(ticker, 0)
+    for ticker in tickers:
+        ref = references.get(ticker, 0)
         update = cache.get(ticker)
         if update is None:
             continue
         final = update.price
-        session_change = ((final - seed) / seed) * 100 if seed else 0
+        session_change = ((final - ref) / ref) * 100 if ref else 0
 
         if session_change > 0:
             color = "green"
@@ -195,7 +237,7 @@ def print_summary(cache: PriceCache) -> None:
 
         table.add_row(
             ticker,
-            f"${format_price(seed)}",
+            f"${format_price(ref)}",
             f"[{color}]${format_price(final)}[/]",
             f"[{color}]{session_change:+.2f}%[/]",
         )
@@ -204,34 +246,37 @@ def print_summary(cache: PriceCache) -> None:
     console.print()
 
 
-async def run() -> None:
+async def run(tickers: list[str], duration: float, event_prob: float) -> None:
     """Main demo loop."""
     cache = PriceCache()
-    source = SimulatorDataSource(price_cache=cache, update_interval=0.5)
+    source = SimulatorDataSource(
+        price_cache=cache, update_interval=0.5, event_probability=event_prob
+    )
 
     # Per-ticker price history for sparklines
-    history: dict[str, deque] = {t: deque(maxlen=40) for t in TICKERS}
+    history: dict[str, deque] = {t: deque(maxlen=40) for t in tickers}
 
     # Recent event log
     events: deque = deque(maxlen=12)
 
-    await source.start(TICKERS)
+    await source.start(tickers)
     start_time = time.time()
 
-    # Seed initial history points
-    for ticker in TICKERS:
+    # Session reference prices = first price seen (the seed price for the simulator)
+    references: dict[str, float] = {}
+    for ticker in tickers:
         update = cache.get(ticker)
         if update:
+            references[ticker] = update.price
             history[ticker].append(update.price)
 
+    def dashboard() -> Layout:
+        return build_dashboard(cache, tickers, history, references, events, start_time, duration)
+
     try:
-        with Live(
-            build_dashboard(cache, history, events, start_time),
-            refresh_per_second=4,
-            screen=True,
-        ) as live:
+        with Live(dashboard(), refresh_per_second=4, screen=True) as live:
             last_version = cache.version
-            while time.time() - start_time < DURATION:
+            while time.time() - start_time < duration:
                 await asyncio.sleep(0.25)
 
                 # Check for updates
@@ -240,7 +285,7 @@ async def run() -> None:
                 last_version = cache.version
 
                 # Record history & detect events
-                for ticker in TICKERS:
+                for ticker in tickers:
                     update = cache.get(ticker)
                     if update is None:
                         continue
@@ -248,7 +293,7 @@ async def run() -> None:
 
                     # Log notable moves
                     if abs(update.change_percent) > 1.0:
-                        direction = "\u25b2" if update.direction == "up" else "\u25bc"
+                        direction = "▲" if update.direction == "up" else "▼"
                         color = "green" if update.direction == "up" else "red"
                         timestamp = time.strftime("%H:%M:%S")
                         events.appendleft(
@@ -258,15 +303,37 @@ async def run() -> None:
                             f"${format_price(update.price)}"
                         )
 
-                live.update(build_dashboard(cache, history, events, start_time))
+                live.update(dashboard())
 
     except KeyboardInterrupt:
         pass
     finally:
         await source.stop()
 
-    print_summary(cache)
+    print_summary(cache, tickers, references)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="FinAlly market data simulator demo")
+    parser.add_argument("--duration", type=float, default=DURATION, help="seconds to run")
+    parser.add_argument("--seed", type=int, default=None, help="seed RNGs for a reproducible run")
+    parser.add_argument(
+        "--tickers", type=parse_tickers, default=TICKERS, help="comma-separated tickers"
+    )
+    parser.add_argument(
+        "--event-prob",
+        type=float,
+        default=0.001,
+        help="per-tick shock probability per ticker (raise to see more action)",
+    )
+    args = parser.parse_args()
+
+    if args.seed is not None:
+        random.seed(args.seed)
+        np.random.seed(args.seed)
+
+    asyncio.run(run(args.tickers, args.duration, args.event_prob))
 
 
 if __name__ == "__main__":
-    asyncio.run(run())
+    main()

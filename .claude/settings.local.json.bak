@@ -1,0 +1,12 @@
+{
+  "maxEffortLevel": "medium",
+  "permissions": { "defaultMode": "acceptEdits" },
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://localhost:20128",
+    "ANTHROPIC_AUTH_TOKEN": "sk-c37ed2764210be34-dc834f-2e1b247e",
+    "ANTHROPIC_MODEL": "cost-optimizer",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "cost-optimizer",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "cost-optimizer",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "cost-optimizer"
+    }
+}
