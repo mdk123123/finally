@@ -35,12 +35,16 @@ class TestGenerateEvents:
         cache.update("AAPL", 190.0)
         cache.update("GOOGL", 175.0)
         events = await _collect(cache, 1)
-        assert len(events) == 2
-        assert events[1].startswith("data: ") and events[1].endswith("\n\n")
-        payload = json.loads(events[1][len("data: "):])
-        assert set(payload) == {"AAPL", "GOOGL"}
-        assert payload["AAPL"]["price"] == 190.0
-        assert payload["AAPL"]["direction"] == "flat"
+        assert len(events) == 3  # retry directive + one event per ticker
+        payloads = [json.loads(e[len("data: "):]) for e in events[1:]]
+        assert all(e.startswith("data: ") and e.endswith("\n\n") for e in events[1:])
+        assert {p["ticker"] for p in payloads} == {"AAPL", "GOOGL"}
+        aapl = next(p for p in payloads if p["ticker"] == "AAPL")
+        assert aapl["price"] == 190.0
+        assert aapl["direction"] == "flat"
+        assert aapl["reference_price"] == 190.0
+        assert aapl["change_pct"] == 0.0
+        assert "T" in aapl["timestamp"]  # ISO string
 
     async def test_unchanged_cache_not_resent(self):
         cache = PriceCache()

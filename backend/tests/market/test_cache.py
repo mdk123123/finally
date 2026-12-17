@@ -122,3 +122,18 @@ def test_concurrent_updates_are_thread_safe():
 
     assert cache.version == n_threads * n_updates
     assert len(cache) == n_threads
+
+
+class TestReferencePrice:
+    def test_first_price_becomes_reference(self):
+        cache = PriceCache()
+        cache.update("AAPL", 100.0)
+        u = cache.update("AAPL", 102.0)
+        assert u.reference_price == 100.0
+        assert u.change_pct == 2.0
+        assert u.to_dict()["reference_price"] == 100.0
+
+    def test_explicit_reference_wins(self):
+        cache = PriceCache()
+        u = cache.update("AAPL", 110.0, reference_price=100.0)
+        assert u.reference_price == 100.0 and u.change_pct == 10.0

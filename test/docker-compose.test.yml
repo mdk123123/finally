@@ -1,0 +1,13 @@
+# App only; Playwright runs from the host against http://localhost:8000
+services:
+  finally:
+    build:
+      context: ..
+    ports:
+      - "8000:8000"
+    environment:
+      LLM_MOCK: "true"
+      SIM_SEED: "42"
+      MASSIVE_API_KEY: ""
+    tmpfs:
+      - /app/db:uid=10001,mode=1777

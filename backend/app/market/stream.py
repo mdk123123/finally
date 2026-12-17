@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import datetime, timezone
 from collections.abc import AsyncGenerator
 
 from fastapi import APIRouter, Request
@@ -61,6 +62,7 @@ async def _generate_events(
     yield "retry: 1000\n\n"
 
     last_version = -1
+    last_sent: dict[str, object] = {}
     client_ip = request.client.host if request.client else "unknown"
     logger.info("SSE client connected: %s", client_ip)
 
@@ -76,10 +78,17 @@ async def _generate_events(
                 last_version = current_version
                 prices = price_cache.get_all()
 
-                if prices:
-                    data = {ticker: update.to_dict() for ticker, update in prices.items()}
-                    payload = json.dumps(data)
-                    yield f"data: {payload}\n\n"
+                # One SSE event per ticker whose price record changed
+                for ticker, update in prices.items():
+                    if last_sent.get(ticker) is not update:
+                        last_sent[ticker] = update
+                        event = update.to_dict()
+                        event["timestamp"] = datetime.fromtimestamp(
+                            update.timestamp, tz=timezone.utc
+                        ).isoformat()
+                        yield f"data: {json.dumps(event)}\n\n"
+                for gone in set(last_sent) - set(prices):
+                    del last_sent[gone]
 
             await asyncio.sleep(interval)
     except asyncio.CancelledError:

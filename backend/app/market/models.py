@@ -14,6 +14,7 @@ class PriceUpdate:
     price: float
     previous_price: float
     timestamp: float = field(default_factory=time.time)  # Unix seconds
+    reference_price: float = 0.0  # Session/previous-close reference; 0 means "use price"
 
     @property
     def change(self) -> float:
@@ -26,6 +27,19 @@ class PriceUpdate:
         if self.previous_price == 0:
             return 0.0
         return round((self.price - self.previous_price) / self.previous_price * 100, 4)
+
+    @property
+    def ref_price(self) -> float:
+        """Reference price for daily change (falls back to the current price)."""
+        return self.reference_price if self.reference_price > 0 else self.price
+
+    @property
+    def change_pct(self) -> float:
+        """Daily change % vs the reference price."""
+        ref = self.ref_price
+        if ref == 0:
+            return 0.0
+        return round((self.price - ref) / ref * 100, 2)
 
     @property
     def direction(self) -> str:
@@ -43,6 +57,8 @@ class PriceUpdate:
             "price": self.price,
             "previous_price": self.previous_price,
             "timestamp": self.timestamp,
+            "reference_price": self.ref_price,
+            "change_pct": self.change_pct,
             "change": self.change,
             "change_percent": self.change_percent,
             "direction": self.direction,

@@ -20,7 +20,13 @@ class PriceCache:
         self._lock = Lock()
         self._version: int = 0  # Monotonically increasing; bumped on every update
 
-    def update(self, ticker: str, price: float, timestamp: float | None = None) -> PriceUpdate:
+    def update(
+        self,
+        ticker: str,
+        price: float,
+        timestamp: float | None = None,
+        reference_price: float | None = None,
+    ) -> PriceUpdate:
         """Record a new price for a ticker. Returns the created PriceUpdate.
 
         Automatically computes direction and change from the previous price.
@@ -31,11 +37,21 @@ class PriceCache:
             prev = self._prices.get(ticker)
             previous_price = prev.price if prev else price
 
+            # Reference price: explicit value wins; else keep the existing one; else
+            # the first price seen (the simulator's seed price = session reference).
+            if reference_price:
+                ref = round(reference_price, 2)
+            elif prev and prev.reference_price:
+                ref = prev.reference_price
+            else:
+                ref = round(price, 2)
+
             update = PriceUpdate(
                 ticker=ticker,
                 price=round(price, 2),
                 previous_price=round(previous_price, 2),
                 timestamp=ts,
+                reference_price=ref,
             )
             self._prices[ticker] = update
             self._version += 1

@@ -111,6 +111,7 @@ class MassiveDataSource(MarketDataSource):
                         ticker=snap.ticker,
                         price=price,
                         timestamp=timestamp,
+                        reference_price=self._prev_close(snap),
                     )
                     processed += 1
                 except (AttributeError, TypeError) as e:
@@ -125,6 +126,32 @@ class MassiveDataSource(MarketDataSource):
             logger.error("Massive poll failed: %s", e)
             # Don't re-raise — the loop will retry on the next interval.
             # Common failures: 401 (bad key), 429 (rate limit), network errors.
+
+    @staticmethod
+    def _prev_close(snap) -> float | None:
+        """Previous day's close (reference for daily change %), if available."""
+        prev = getattr(snap, "prev_day", None)
+        close = getattr(prev, "close", None)
+        return close if isinstance(close, (int, float)) and close > 0 else None
+
+    async def fetch_one(self, ticker: str) -> bool:
+        """Fetch a single ticker immediately and write it to the cache.
+
+        Used to validate user-added tickers. Returns False if unknown/unpriceable.
+        """
+        if not self._client:
+            return False
+        try:
+            snap = await asyncio.to_thread(
+                self._client.get_snapshot_ticker, SnapshotMarketType.STOCKS, ticker
+            )
+            price = snap.last_trade.price
+            ts = snap.last_trade.timestamp / 1000.0
+            self._cache.update(ticker, price, timestamp=ts, reference_price=self._prev_close(snap))
+            return True
+        except Exception as e:
+            logger.info("Massive: could not price %s: %s", ticker, e)
+            return False
 
     def _fetch_snapshots(self) -> list:
         """Synchronous call to the Massive REST API. Runs in a thread."""
